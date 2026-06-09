@@ -9,6 +9,8 @@ WORKER_LIMIT="${PREFECT_WORKER_LIMIT:-3}"
 AUTO_START="${RECOVERY_AUTO_START:-true}"
 API_READY_MAX_ATTEMPTS="${PREFECT_API_READY_MAX_ATTEMPTS:-60}"
 API_READY_SLEEP_SECONDS="${PREFECT_API_READY_SLEEP_SECONDS:-2}"
+STALE_RUN_GRACE_SECONDS="${PREFECT_STALE_RUN_GRACE_SECONDS:-300}"
+STALE_RUN_LIMIT="${PREFECT_STALE_RUN_LIMIT:-500}"
 
 echo "[startup-recovery] flow=${FLOW_NAME} deployment=${DEPLOYMENT_NAME}"
 
@@ -58,21 +60,23 @@ fi
 
 runs_json="$(
   prefect flow-run ls \
-    --flow-name "${FLOW_NAME}" \
     --state RUNNING \
     --state LATE \
     --state SCHEDULED \
     --state PENDING \
-    --state AWAITINGCONCURRENCYSLOT \
+    --state CANCELLING \
+    --limit "${STALE_RUN_LIMIT}" \
     --output json 2>/dev/null || echo '[]'
 )"
-python - <<'PY' "${runs_json}"
+python - <<'PY' "${runs_json}" "${STALE_RUN_GRACE_SECONDS}"
 import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 
 raw = sys.argv[1] if len(sys.argv) > 1 else ""
+grace_seconds = int(sys.argv[2]) if len(sys.argv) > 2 else 300
 if not raw.strip():
     runs = []
 else:
@@ -86,12 +90,29 @@ else:
         except Exception:
             runs = []
 
+cutoff = datetime.now(timezone.utc) - timedelta(seconds=grace_seconds)
+
+def parse_dt(value):
+    if not value:
+        return None
+    value = str(value).replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
 for run in runs:
     run_id = run.get("id")
+    ref_dt = parse_dt(run.get("expected_start_time")) or parse_dt(run.get("created"))
     state_type = str(run.get("state_type") or "").upper()
-    if not run_id:
+    state_name = str(run.get("state_name") or "").upper()
+    if not run_id or not ref_dt or ref_dt >= cutoff:
         continue
-    print(f"[startup-recovery] cancel stale run {run_id} state={state_type}")
+    print(
+        "[startup-recovery] cancel stale run "
+        f"{run_id} state={state_type}/{state_name} expected={ref_dt.isoformat()}"
+    )
     subprocess.run(["prefect", "flow-run", "cancel", run_id], check=False)
 PY
 

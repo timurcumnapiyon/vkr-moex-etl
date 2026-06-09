@@ -142,7 +142,9 @@ services:
       RECOVERY_AUTO_START: "true"
       PREFECT_WORKER_POOL: vkr-docker-pool
       PREFECT_WORKER_QUEUE: default
-      PREFECT_WORKER_LIMIT: "3"
+      PREFECT_WORKER_LIMIT: "5"
+      PREFECT_STALE_RUN_GRACE_SECONDS: "300"
+      PREFECT_STALE_RUN_LIMIT: "500"
     command: /opt/prefect/prefect_worker_entrypoint.sh
     depends_on:
       - prefect_server
